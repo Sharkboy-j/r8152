@@ -147,6 +147,7 @@ type manager struct {
 	devices     []device
 	controllers map[string]*controller
 	traffic     trafficHistory
+	monitor     networkMonitor
 }
 
 func (m *manager) sync() {
@@ -181,10 +182,14 @@ func (m *manager) sync() {
 	}
 	m.controllers = active
 	m.devices = connected
+	m.monitor.setDevices(connected)
 }
 
 func (m *manager) handle(r request) (*status, error) {
 	m.sync()
+	if r.Action == "monitor" {
+		return &status{Monitor: m.monitor.snapshot(r.Port)}, nil
+	}
 	d, err := r.device(m.devices)
 	if err != nil {
 		return nil, err
@@ -364,6 +369,15 @@ func daemon() error {
 		return err
 	}
 	go m.traffic.collect(ctx)
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		m.monitor.collect(ctx)
+	}()
+	defer func() {
+		stop()
+		<-monitorDone
+	}()
 	for ctx.Err() == nil {
 		m.sync()
 		for _, c := range m.controllers {

@@ -25,8 +25,9 @@ type device struct {
 	Persistent                                        bool
 }
 type status struct {
-	Temperature                                                                                                             *int     `json:",omitempty"`
-	Devices                                                                                                                 []device `json:",omitempty"`
+	Monitor                                                                                                                 *monitorView `json:",omitempty"`
+	Temperature                                                                                                             *int         `json:",omitempty"`
+	Devices                                                                                                                 []device     `json:",omitempty"`
 	Supported, SupportedEEE                                                                                                 map[string]uint64
 	SupportedWOL                                                                                                            string
 	Traffic                                                                                                                 []trafficSample `json:",omitempty"`
@@ -240,7 +241,7 @@ func (h *trafficHistory) snapshot(d device) []trafficSample {
 	return append([]trafficSample(nil), h.points[d.Index]...)
 }
 
-func (d device) statistics() status {
+func (d device) realtek() status {
 	s := status{Device: d, Stats: settings{}, Details: settings{}}
 	raw, err := run(tool, "-S", d.Name)
 	if err != nil {
@@ -250,10 +251,20 @@ func (d device) statistics() status {
 		for _, line := range strings.Split(raw, "\n") {
 			k, v, ok := strings.Cut(line, ":")
 			if ok && v != "" {
-				s.Stats[strings.TrimSpace(k)] = strings.TrimSpace(v)
+				k = strings.TrimSpace(k)
+				switch k {
+				case "tx_errors", "rx_errors", "tx_packets", "rx_packets":
+					k = "rtl_" + k
+				}
+				s.Stats[k] = strings.TrimSpace(v)
 			}
 		}
 	}
+	return s
+}
+
+func (d device) statistics() status {
+	s := d.realtek()
 	s.Temperature = d.temperature()
 	s.StatsTime = time.Now().UnixMilli()
 	for _, key := range []string{"rx_bytes", "tx_bytes", "rx_dropped", "tx_dropped", "rx_crc_errors", "rx_packets", "tx_packets", "rx_errors", "tx_errors"} {

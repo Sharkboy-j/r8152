@@ -3,7 +3,7 @@
 const $ = query => document.querySelector(query);
 const embeddedPort = new URLSearchParams(location.search).get('port') || '';
 document.body.classList.toggle('embedded', Boolean(embeddedPort));
-const tabs = [t('Connection'),t('Power'),t('Performance'),t('Statistics'),t('Diagnostics')];
+const tabs = [t('Connection'),t('Power'),t('Performance'),t('Statistics'),t('Monitoring'),t('Diagnostics')];
 const names = {
     mac:t('MAC address'), mode:t('Speed and duplex'), mtu:'MTU', queue:t('TX queue length'), ring:t('RX ring size'),
     delay:t('RX interrupt coalescing'), wol:'Wake-on-LAN', eee:t('Energy Efficient Ethernet (EEE)'),
@@ -18,6 +18,11 @@ const names = {
 };
 function linkModes(supported){
     return Object.entries(supported || {}).sort(([a],[b])=>parseInt(a)-parseInt(b));
+}
+function linkSpeeds(){
+    const negotiated=state.Link==='yes'?parseInt(state.Speed):NaN;
+    const partnerMax=state.Partner?Math.max(...state.Partner.split(' ').map(mode=>parseInt(mode))):NaN;
+    return {negotiated,partnerMax};
 }
 function modeLabel(mode){
     const mbps=parseInt(mode);
@@ -67,6 +72,26 @@ function notice(message,error = false) {
     $('#notice').textContent = message;
     $('#notice').classList.toggle('error',error);
     if (message) $('main').scrollTop = 0;
+}
+function showReport(parent,report){
+    const previous=parent.querySelector('.request-report');
+    if(report==null){
+        previous?.remove();
+        return;
+    }
+    if(previous?.querySelector('pre').textContent===report)return;
+    previous?.remove();
+    const panel=node('div',null,parent,'request-report');
+    const text=node('pre',report,panel);
+    const copy=action(panel,t('Copy error details'),async()=>{
+        try{
+            await navigator.clipboard.writeText(report);
+            copy.textContent=t('Copied');
+        }catch{
+            window.getSelection().selectAllChildren(text);
+            copy.textContent=t('Use the Copy command to copy the selected text.');
+        }
+    });
 }
 function updateButtons() {
     const count = state ? Object.keys(changes()).length : 0;
@@ -155,9 +180,10 @@ function connection(){
         if(select.value==='auto'){
             modeChoices('mode',modes);
             action(content,t('Select all speeds'),()=>{edit('mode',all);render();});
-        }
-        if(state.Partner && parseInt(modes.at(-1)[0])>Math.max(...state.Partner.split(' ').map(name=>parseInt(name)))){
-            hint(t('The link partner advertises a lower maximum speed. Keep at least one common speed enabled.'),true);
+            const {negotiated,partnerMax}=linkSpeeds();
+            if(negotiated<=partnerMax && partnerMax<parseInt(modes.at(-1)[0])){
+                hint(t('The link partner advertises a lower maximum speed. Keep at least one common speed enabled.'),true);
+            }
         }
     }
     if (state.Gateway) hint(t('This port is the default gateway. Check your backup connection before changing settings.'),true);
@@ -519,6 +545,7 @@ function trafficChart(paintCounters){
         temperature.disconnect();
     }};
 }
+const realtekLabels={rtl_rx_errors:t('Realtek RX errors'),rtl_tx_errors:t('Realtek TX errors'),rx_missed:t('Missed packets'),rx_crc_errors:t('CRC errors'),align_errors:t('Alignment errors'),rx_broadcast:t('Broadcast packets'),rx_multicast:t('Multicast packets'),rx_unicast:t('Unicast packets'),tx_aborted:t('Aborted transmissions'),tx_underrun:t('TX buffer underruns'),tx_single_collisions:t('Single collisions'),tx_multi_collisions:t('Multiple collisions')};
 function statistics(){
     const cells={};
     const integers=new Intl.NumberFormat(locale);
@@ -554,15 +581,15 @@ function statistics(){
         for(const dir of ['rx','tx'])cells[dir+'_'+key]=node('td',null,line);
     }
     heading(t('Realtek counters'));
-    const labels={rx_missed:t('Missed packets'),rx_crc_errors:t('CRC errors'),align_errors:t('Alignment errors'),rx_broadcast:t('Broadcast packets'),rx_multicast:t('Multicast packets'),rx_unicast:t('Unicast packets'),tx_aborted:t('Aborted transmissions'),tx_underrun:t('TX buffer underruns'),tx_single_collisions:t('Single collisions'),tx_multi_collisions:t('Multiple collisions')};
     const counters=node('dl',null,content,'realtek-counters');
-    for(const [key,label] of Object.entries(labels)){
+    for(const [key,label] of Object.entries(realtekLabels)){
         const pair=node('div',null,counters);
         node('dt',label,pair);
         cells[key]=node('dd',null,pair);
     }
     const info=hint(t('Totals since the interface started. Polling interval: 500 ms.'));
     const timestamp=node('span','',info);
+    const report=node('div');
     let visible=false, stopPolling, checkDrag;
     function paint(previousStats,history){
         transitions.length=0;
@@ -579,6 +606,7 @@ function statistics(){
         if(previousStats)chart.sample(state.Stats,statsSampleTime,state.StatsTime,history);
         timestamp.classList.remove('warn');
         timestamp.textContent=t(' Updated at ')+sampleClock.format(statsUpdatedAt);
+        showReport(report,null);
     }
     function receive(response){
         if(busy || pendingUntil || table.isConnected===false)return;
@@ -595,6 +623,7 @@ function statistics(){
         }catch(error){
             timestamp.classList.add('warn');
             timestamp.textContent=t(' Last data at ')+sampleClock.format(statsUpdatedAt)+'. '+error.message;
+            showReport(report,error.report);
         }
     }
     function startPolling(){
@@ -649,13 +678,111 @@ function statistics(){
         document.removeEventListener('visibilitychange',updateVisibility);
     };
 }
+function monitoring(){
+    const device=state?.Device || {Name:embeddedPort};
+    const kinds={
+        reset:t('USB device reset'),removed:t('Adapter disappeared'),timeout:t('TX timeout reported by the kernel'),
+        linkUp:t('Link restored'),linkDown:t('Link lost'),linkChange:t('Link changed between samples'),
+        queue:t('Possible TX stall — USB completions stopped'),
+        packets:t('Possible TX stall — Realtek packet count stopped'),
+        gateway:t('Possible TX stall — gateway ARP failed'),
+        cleared:t('TX stall indicators cleared'),errors:t('Error counters increased')
+    };
+    const labels={...realtekLabels,tx_errors:t('Linux TX errors'),rx_errors:t('Linux RX errors'),
+        tx_dropped:t('TX dropped'),rx_dropped:t('RX dropped')};
+    const status=node('div',t('Waiting for data…'),content,'health');
+    status.setAttribute('role','status');
+    const report=node('div');
+    const info=node('dl',null,content,'realtek-counters');
+    const cells={};
+    for(const [key,title] of Object.entries({rtl_rx_errors:labels.rtl_rx_errors,rtl_tx_errors:labels.rtl_tx_errors,
+        queue:t('Pending USB transfers'),gateway:t('Gateway ARP'),reset:t('USB resets in log'),timeout:t('TX timeouts in log')})){
+        const pair=node('div',null,info);
+        node('dt',title,pair);
+        cells[key]=node('dd','—',pair);
+    }
+    const note=hint('');
+    const warning=hint('',true);
+    heading(t('Network events'));
+    const controls=node('div',null,content,'actions');
+    const filter=node('select',null,controls);
+    filter.setAttribute('aria-label',t('USB adapter'));
+    if(device.Name)filter.add(new Option(device.Name,'port'));
+    filter.add(new Option(t('All adapters'),'all'));
+    const count=node('small','',controls);
+    const table=node('table',null,content,'events');
+    const head=node('tr',null,node('thead',null,table));
+    for(const label of [t('Time'),t('Port'),t('Event')])node('th',label,head);
+    const body=node('tbody',null,table);
+    const empty=hint(t('No events recorded.'));
+    const clock=new Intl.DateTimeFormat(locale,{dateStyle:'short',timeStyle:'medium',hour12:false});
+    let lastEvents, timer;
+    function history(events){
+        const selected=events.filter(event=>device.Factory && device.Persistent && event.Factory
+            ? event.Factory===device.Factory : event.Port===device.Name);
+        for(const kind of ['reset','timeout'])cells[kind].textContent=device.Name?num(selected.filter(event=>event.Kind===kind).length):'—';
+        const rows=filter.value==='all'?events:selected;
+        count.textContent=t('Events shown')+' — '+num(rows.length)+' · '+t('Last 200 across all adapters');
+        empty.hidden=rows.length>0;
+        table.hidden=rows.length===0;
+        body.replaceChildren();
+        for(const event of rows){
+            const tr=node('tr',null,body);
+            node('td',clock.format(event.Time),tr);
+            node('td',event.Port,tr).title=event.Factory || '';
+            const details=node('td',kinds[event.Kind] || event.Kind,tr);
+            if(event.Increases){
+                const summary=Object.entries(event.Increases).map(([key,n])=>(labels[key] || key)+' +'+num(n));
+                node('small',summary.join(' · '),details);
+            }
+        }
+    }
+    filter.onchange=()=>history(lastEvents || []);
+    const request=new AbortController();
+    async function refresh(){
+        const response=await adapterRequest('monitor',device,{},request.signal);
+        if(request.signal.aborted)return;
+        try{
+            const view=adapterState(response).Monitor;
+            showReport(report,null);
+            if(view.Stale)throw Error(t('Monitoring data is stale.'));
+            const h=view.Health, counters=h?.Counters || {};
+            const ready=h?.Carrier==='1' && counters.rtl_tx_packets!=null;
+            status.classList.toggle('ok',ready && h.Stall==='');
+            status.textContent=h==null?t('Adapter unavailable'):h.Carrier==='0'?t('Disconnected'):
+                kinds[h.Stall] || (ready?t('No TX stall detected'):t('Limited monitoring'));
+            for(const key of ['rtl_rx_errors','rtl_tx_errors'])cells[key].textContent=counters[key]==null?'—':num(counters[key]);
+            const pending=counters.tx_submit-counters.tx_back;
+            cells.queue.textContent=pending>=0?num(pending):'—';
+            cells.gateway.textContent=h?.Gateway || '—';
+            note.textContent=t('Background checks every 2 s. Suspected stalls are logged after 10 s.')+t(' Updated at ')+sampleClock.format(view.Time);
+            warning.textContent=[view.Kernel?'':t('USB reset and timeout logs unavailable.'),view.Saved?'':t('Could not read or save event history.')].join(' ').trim();
+            warning.hidden=warning.textContent==='';
+            const events=view.Events || [];
+            if(JSON.stringify(events)!==JSON.stringify(lastEvents)){
+                lastEvents=events;
+                history(events);
+            }
+        }catch(error){
+            status.classList.remove('ok');
+            status.textContent=error.message;
+            showReport(report,error.report);
+        }
+        timer=setTimeout(refresh,2000);
+    }
+    stopStatistics=()=>{clearTimeout(timer);request.abort();};
+    refresh();
+}
 function diagnostics(){
     row(t('Driver'),'r8152 '+state.Driver);
     row('USB',state.Device.USBID+' · '+state.USBRate+t(' Mbps · ')+({active:t('Active'),suspended:t('Suspended'),suspending:t('Suspending'),resuming:t('Resuming')}[state.Power] || state.Power));
     row(t('Bus'),state.Bus);
     row(t('Factory MAC address'),state.Factory || '—');
+    const {negotiated,partnerMax}=linkSpeeds();
+    if(Number.isFinite(negotiated))row(t('Negotiated speed'),speed(state.Speed));
     row(t('Advertised by adapter'),state.Advertised || '—');
     row(t('Advertised by link partner'),state.Partner || t('No data'));
+    if(negotiated>partnerMax)hint(t('The driver reports an incomplete list of link partner modes. The link is running at the negotiated speed shown above.'));
     numeric('debug',0,65535);
     heading(t('Saved settings'));
     const entries=Object.entries(state.Saved || {});
@@ -674,13 +801,33 @@ function render(){
     content.replaceChildren();
     $('main').scrollTop=0;
     document.querySelectorAll('nav button').forEach((el,i)=>el.setAttribute('aria-current',String(i===active)));
-    [connection,power,performanceSettings,statistics,diagnostics][active]();
+    pages[active]();
     updateButtons();
 }
-function adapterState({networkError,httpStatus,result}){
-    if(networkError)throw Error(t('Network error. Check your connection to DSM.'));
-    if(httpStatus!=null)throw Error(t('DSM returned HTTP ')+httpStatus);
-    if(result==null)throw Error(t('Could not read the DSM response.'));
+function requestError({action,reason,code,contentType,httpStatus,redirected,bytes}){
+    const explanations={
+        network:'Network error. Check your connection to DSM.',
+        unreadable:'The browser could not finish reading the DSM response.',
+        empty:'DSM returned an empty response. Check whether the package is running.',
+        html:'DSM returned a web page instead of USB LAN data. Sign in again or try a direct connection to DSM.',
+        binary:'DSM returned binary data. Check whether DSM is running api.cgi as a CGI program.',
+        text:'DSM returned plain text instead of USB LAN data.',
+        'invalid-json':'DSM returned incomplete or invalid JSON.',
+        'unexpected-json':'The JSON response does not match the USB LAN request.',
+        'http-json':'The server rejected the USB LAN request.'
+    };
+    const error=Error((httpStatus>=400?t('DSM returned HTTP ')+httpStatus+'. ':'')+t(explanations[reason]));
+    const lines=['USB LAN @VERSION@ · POST api.cgi · '+action,'Response: '+reason];
+    if(httpStatus!=null){
+        lines.push('HTTP '+httpStatus+' · Content-Type: '+contentType,
+            'Body: '+(bytes==null?'unreadable':bytes+' bytes')+' · Redirected: '+(redirected?'yes':'no'));
+    }
+    if(code!=null)lines.push('Error code: '+code);
+    error.report=lines.join('\n');
+    return error;
+}
+function adapterState({failure,result}){
+    if(failure)throw requestError(failure);
     if(result.Error)throw Error(serviceMessage(result.Error));
     return result.State;
 }
@@ -725,12 +872,14 @@ async function load(action='status',keep=false,selected=''){
     }catch(error){
         if(state)selector.value=state.Device.Name;
         notice(error.message+(action==='apply'?t(' If the connection drops, refresh the window in 90 seconds.'):''),true);
+        showReport($('#notice'),error.report);
         if(!state)$('#link').textContent=t('No data');
     }finally{busy=false;updateButtons();updatePolling?.();}
 }
+const pages=[connection,power,performanceSettings,statistics,monitoring,diagnostics];
 tabs.forEach((label,i)=>{
     const tab=node('button',label,$('nav'));
-    tab.onclick=()=>{if(state){active=i;render();}};
+    tab.onclick=()=>{if(state || pages[i]===monitoring){active=i;render();}};
 });
 $('#reload').onclick=()=>load('status',Boolean(state));
 $('#cancel').onclick=()=>{

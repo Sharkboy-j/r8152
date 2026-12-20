@@ -40,6 +40,8 @@
 #usb-lan-root #notice:empty{display:none}
 #usb-lan-root #notice{color:#1167a9}
 #usb-lan-root #notice.error,#usb-lan-root .warn{color:#ad4809}
+#usb-lan-root .request-report pre{color:#3e4a5a;margin:8px 0 0;border-radius:4px;user-select:all}
+#usb-lan-root .request-report button{white-space:normal;text-align:left}
 #usb-lan-root :focus-visible{outline:2px solid #1686ea;outline-offset:2px}
 #usb-lan-root .traffic{margin:2px 0 15px;font-variant-numeric:tabular-nums}
 #usb-lan-root .traffic-legend{display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px;margin-bottom:8px}
@@ -95,4 +97,19 @@
 #usb-lan-root .realtek-counters>div{padding:4px 3px}
 #usb-lan-root td,#usb-lan-root th{padding:6px 3px}
 #usb-lan-root input:not([type=checkbox]),#usb-lan-root select{width:100%}
+}
+#usb-lan-root .health{display:flex;align-items:center;gap:8px;font-weight:600;margin:4px 0 10px}
+#usb-lan-root .health:before{content:"";width:9px;height:9px;border-radius:50%;background:#d77721;flex:none}
+#usb-lan-root .health.ok:before{background:#21a46a}
+#usb-lan-root .actions select{width:auto}
+#usb-lan-root .events{margin-top:10px}
+#usb-lan-root .events :is(th,td){text-align:left;vertical-align:top}
+#usb-lan-root .events th:first-child{width:165px}
+#usb-lan-root .events th:nth-child(2){width:76px}
+#usb-lan-root .events small{display:block;margin-top:3px}
+#usb-lan-root .hint.warn{color:#ad4809}
+@media(max-width:760px){
+#usb-lan-root nav{gap:0 12px;flex-wrap:wrap}
+#usb-lan-root .events th:first-child{width:100px}
+#usb-lan-root .events th:nth-child(2){width:60px}
 }

@@ -2,15 +2,43 @@
 
 const statsInterval=500;
 
+function validReply(action,result){
+    if(typeof result?.Error==='string' && result.Error)return true;
+    const snapshot=result?.State;
+    if(action==='monitor')return snapshot?.Monitor!=null;
+    if(snapshot?.Stats==null || snapshot.Details==null)return false;
+    return action==='stats' || (snapshot.Device?.Name && Array.isArray(snapshot.Devices) && snapshot.Current!=null);
+}
+
 async function adapterRequest(action,device,changes={},signal,history=false){
+    let response, body;
     try{
-        const response=await fetch('api.cgi',{method:'POST',signal,headers:{'Content-Type':'application/json','X-USB-LAN':'1'},
+        response=await fetch('api.cgi',{method:'POST',signal,headers:{'Content-Type':'application/json','X-USB-LAN':'1'},
             body:JSON.stringify({Action:action,Changes:changes,Port:device.Name,Index:device.Index,History:history})});
-        if(response.ok===false)return {httpStatus:response.status};
-        return {result:await response.json().catch(()=>null)};
+        body=await response.arrayBuffer();
     }catch{
-        return {networkError:true};
+        if(response==null)return {failure:{action,reason:'network'}};
     }
+    let reason='unreadable', code;
+    if(body!=null){
+        const text=new TextDecoder().decode(body).trim();
+        try{
+            const result=JSON.parse(text);
+            if(response.ok && validReply(action,result))return {result};
+            reason=response.ok?'unexpected-json':'http-json';
+            if(Number.isSafeInteger(result?.error?.code))code=result.error.code;
+        }catch{
+            if(text==='')reason='empty';
+            else if(/^<(?:!doctype\s+html|html|head|body|title|form)\b/i.test(text))reason='html';
+            else if(text.includes('\0'))reason='binary';
+            else if(text.startsWith('{') || text.startsWith('['))reason='invalid-json';
+            else reason='text';
+        }
+    }
+    const mime=response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+    const knownTypes=['application/json','application/problem+json','text/html','text/plain','text/xml','application/xml','application/octet-stream'];
+    const contentType=knownTypes.includes(mime)?mime:mime?'other':'missing';
+    return {failure:{action,reason,code,contentType,httpStatus:response.status,redirected:response.redirected,bytes:body?.byteLength}};
 }
 
 function pollStatistics(device,receive){

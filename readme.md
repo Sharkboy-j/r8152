@@ -161,6 +161,14 @@ The **Statistics** tab shows traffic rates and, when the driver reports a sensor
 
 The screenshots show real traffic measurements with example IP and MAC addresses.
 
+If USB LAN cannot read a DSM response, select **Copy error details** under the message. The report includes the package version, operation and available HTTP details. It omits the response body, server address, cookies and adapter settings. If the browser blocks clipboard access, copy the selected text manually.
+
+### Monitoring and event history
+
+**Monitoring** runs on the NAS every two seconds, even with the window closed. It records link changes, adapter removal, increases in Linux and Realtek error counters, and USB resets and TX timeouts reported by the kernel. The last 200 events across all adapters are saved in `/usr/local/etc/usblan/events.json`. Filter the log by adapter or select **All adapters** to review disconnected devices. Monitoring starts with the service and does not import old kernel messages. If the kernel log is unavailable, the app displays a warning.
+
+A possible TX stall is logged after ten seconds of outstanding USB transfers without completions, Linux TX activity without an increase in the Realtek TX packet counter, or failed IPv4 gateway ARP resolution following TX activity. These are local indicators. They cannot prove that frames reached the switch. Monitoring sends no probes and never resets an interface. The **Statistics** tab shows hardware RX and TX errors separately from Linux counters.
+
 ### Building packages
 
 Use the [Synology package toolkit](https://github.com/SynologyOpenSource/pkgscripts-ng) for the target DSM release. Place this project under `<toolkit>/source/r8152` and deploy the desired platform environments with `EnvDeploy`. Each DSM 7 build environment needs Go 1.20 or newer. For an older SDK, install a Linux build-host Go toolchain in `/usr/local/go` inside the build environment or set `USBLAN_GO` to its executable.
