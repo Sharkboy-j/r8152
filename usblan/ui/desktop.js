@@ -40,8 +40,11 @@
             panel.usbLanChecked || /^(ovs_)?[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(panel.ifname) === false) return;
         panel.usbLanChecked = true;
         try {
+            const headers={'Content-Type':'application/json','X-USB-LAN':'1'};
+            const token=SYNO.SDS.Session?.SynoToken || window._S?.('SynoToken');
+            if(token)headers['X-SYNO-TOKEN']=token;
             const response = await fetch(root + 'api.cgi', {
-                method:'POST', headers:{'Content-Type':'application/json','X-USB-LAN':'1'},
+                method:'POST', headers, credentials:'same-origin', mode:'same-origin', redirect:'error',
                 body:JSON.stringify({Action:'status',Port:panel.ifname})
             });
             const {State} = await response.json();

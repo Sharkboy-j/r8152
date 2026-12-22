@@ -1,6 +1,17 @@
 'use strict';
 
 const statsInterval=500;
+let workerToken='';
+
+function dsmToken(){
+    if(typeof window==='undefined')return workerToken;
+    try{
+        const desktop=window.parent;
+        return desktop.SYNO?.SDS?.Session?.SynoToken || desktop._S?.('SynoToken') || '';
+    }catch{
+        return '';
+    }
+}
 
 function validReply(action,result){
     if(typeof result?.Error==='string' && result.Error)return true;
@@ -17,16 +28,19 @@ function traceLine(line,stored=false){
     if(/^\d{1,15}$/.test(stamp)===false || times.length!==(stored?9:7) ||
         times.some(n=>/^(?:-1|\d{1,12})$/.test(n)===false))return null;
     if(['unknown','status','monitor','stats','apply','rollback','confirm','forget','diagnostics'].includes(operation)===false)return null;
-    if(/^(?:ok|privileges|request|auth|decode|adapter|service-error|encode|(?:connect|send|receive)-(?:timeout|denied|missing|refused|closed|failed))$/.test(stage)===false)return null;
+    if(/^(?:ok|privileges|request|auth(?:-(?:no-cookie|timeout|exit|missing|denied|failed|closed|refused|empty|format|groups|not-admin))?|decode|adapter|service-error|encode|(?:connect|send|receive)-(?:timeout|denied|missing|refused|closed|failed))$/.test(stage)===false)return null;
     return line;
 }
 
 async function adapterRequest(action,device,changes={},signal,history=false,collect=false){
     const started=performance.now();
     const elapsed=()=>Math.round(performance.now()-started);
+    const token=dsmToken();
+    const headers={'Content-Type':'application/json','X-USB-LAN':'1'};
+    if(token)headers['X-SYNO-TOKEN']=token;
     let response, text, decoded='', bytes=0, chunks=0, readError, headersAt, firstByte, partial;
     try{
-        response=await fetch('api.cgi',{method:'POST',signal,headers:{'Content-Type':'application/json','X-USB-LAN':'1'},
+        response=await fetch('api.cgi',{method:'POST',signal,headers,credentials:'same-origin',mode:'same-origin',redirect:'error',
             body:JSON.stringify({Action:action,Changes:changes,Port:device.Name,Index:device.Index,History:history})});
         headersAt=elapsed();
         const reader=response.body?.getReader();
@@ -85,7 +99,8 @@ async function adapterRequest(action,device,changes={},signal,history=false,coll
         return /^\d{1,12}$/.test(header)?Number(header):null;
     };
     const encoding=response.headers.get('Content-Encoding')?.toLowerCase();
-    const details={action,reason,code,contentType,httpStatus:response.status,redirected:response.redirected,bytes,
+    const tokenState=response.headers.get('X-USB-LAN-Token-State');
+    const details={action,reason,code,tokenSent:Boolean(token),tokenState:['present','missing'].includes(tokenState)?tokenState:'unknown',contentType,httpStatus:response.status,redirected:response.redirected,bytes,
         readError,partial,chunks,firstByte,headersAt,elapsed:elapsed(),trace:traceLine(response.headers.get('X-USB-LAN-Trace')),
         jsonBytes:length('X-USB-LAN-JSON-Bytes'),contentLength:length('Content-Length'),
         encoding:['gzip','br','deflate','zstd','identity'].includes(encoding)?encoding:encoding?'other':'missing'};
@@ -117,5 +132,8 @@ function pollStatistics(device,receive){
 }
 
 if(typeof WorkerGlobalScope!=='undefined'){
-    self.onmessage=({data:{device}})=>pollStatistics(device,snapshot=>self.postMessage(snapshot));
+    self.onmessage=({data:{device,token}})=>{
+        workerToken=token;
+        if(device)pollStatistics(device,snapshot=>self.postMessage(snapshot));
+    };
 }

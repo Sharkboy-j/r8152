@@ -679,12 +679,15 @@ function statistics(){
         const device={Name:state.Device.Name,Index:state.Device.Index};
         try{
             const worker=new Worker('api.js?v=@VERSION@');
-            worker.onmessage=event=>receive(event.data);
+            worker.onmessage=event=>{
+                if(event.data.failure)worker.postMessage({token:dsmToken()});
+                receive(event.data);
+            };
             worker.onerror=()=>{
                 worker.terminate();
                 stopPolling=pollStatistics(device,receive);
             };
-            worker.postMessage({device});
+            worker.postMessage({device,token:dsmToken()});
             return ()=>{
                 worker.onmessage=worker.onerror=null;
                 worker.terminate();
@@ -868,6 +871,8 @@ function requestDetails(details){
             'CGI JSON bytes: '+(jsonBytes??'missing')+' · Decoded: '+bytes+' bytes in '+chunks+' chunks',
             'Headers: '+headersAt+' ms · First chunk: '+(firstByte==null?'none':firstByte+' ms'));
     }
+    if(details.tokenState)lines.push('DSM token: browser '+(details.tokenSent?'sent':'missing')+' · CGI '+details.tokenState);
+    if(trace?.split(',')[2]?.startsWith('auth-'))lines.push('DSM authentication: '+trace.split(',')[2]);
     if(readError)lines.push('Read error: '+readError);
     if(details.partial)lines.push('Received before read error: '+details.partial);
     if(code!=null)lines.push('Error code: '+code);

@@ -405,27 +405,40 @@ func daemon() error {
 	return nil
 }
 
-func authenticate() error {
+func authenticate() string {
 	if os.Getenv("HTTP_COOKIE") == "" {
-		return errors.New("DSM administrator privileges are required.")
+		return "auth-no-cookie"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	raw, err := exec.CommandContext(ctx, "/usr/syno/synoman/webman/modules/authenticate.cgi").Output()
+	if ctx.Err() != nil {
+		return "auth-timeout"
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return "auth-exit"
+		}
+		return "auth-" + traceFailure(err)
+	}
 	user := strings.TrimSpace(string(raw))
-	if err != nil || user == "" || strings.ContainsAny(user, "\r\n") {
-		return errors.New("DSM administrator privileges are required.")
+	if user == "" {
+		return "auth-empty"
+	}
+	if strings.ContainsAny(user, "\r\n") {
+		return "auth-format"
 	}
 	groups, err := run("/usr/bin/id", "-G", "--", user)
 	if err != nil {
-		return errors.New("DSM administrator privileges are required.")
+		return "auth-groups"
 	}
 	for _, gid := range strings.Fields(groups) {
 		if gid == "101" {
-			return nil
+			return ""
 		}
 	}
-	return errors.New("DSM administrator privileges are required.")
+	return "auth-not-admin"
 }
 
 func gateway(trace *requestTrace) reply {
@@ -436,11 +449,12 @@ func gateway(trace *requestTrace) reply {
 	if os.Getenv("REQUEST_METHOD") != "POST" || os.Getenv("HTTP_X_USB_LAN") != "1" || os.Getenv("CONTENT_TYPE") != "application/json" {
 		return reply{Error: "Sign in to DSM as an administrator and refresh the page."}
 	}
-	trace.stage = "auth"
-	if authenticate() != nil {
+	startedAuth := time.Now()
+	trace.stage = authenticate()
+	trace.auth = time.Since(startedAuth).Milliseconds()
+	if trace.stage != "" {
 		return reply{Error: "Sign in to DSM as an administrator and refresh the page."}
 	}
-	trace.auth = time.Since(trace.started).Milliseconds()
 	trace.stage = "decode"
 	var r request
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&r); err != nil {

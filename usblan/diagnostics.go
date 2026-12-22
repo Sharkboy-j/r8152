@@ -102,9 +102,13 @@ func writeCGIReply() {
 		recent = "X-USB-LAN-Recent: " + response.Recent + "\r\n"
 	}
 	summary := fmt.Sprintf("%d,%s,%s,%d,%d,%d,%d,%d,%d,%d", trace.started.UnixMilli(), trace.action, trace.stage, trace.auth, trace.connect, trace.service, trace.handler, trace.ipcBytes, time.Since(trace.started).Milliseconds(), len(body))
+	tokenState := "missing"
+	if os.Getenv("HTTP_X_SYNO_TOKEN") != "" {
+		tokenState = "present"
+	}
 	headers := fmt.Sprintf("Content-Type: application/json; charset=utf-8\r\n"+
 		"Cache-Control: no-store, no-transform\r\nX-Content-Type-Options: nosniff\r\n"+
-		"Content-Length: %d\r\nX-USB-LAN-JSON-Bytes: %d\r\nX-USB-LAN-Trace: %s\r\n%s\r\n", len(body), len(body), summary, recent)
+		"Content-Length: %d\r\nX-USB-LAN-JSON-Bytes: %d\r\nX-USB-LAN-Trace: %s\r\nX-USB-LAN-Token-State: %s\r\n%s\r\n", len(body), len(body), summary, tokenState, recent)
 	// При закрытом канале сохраняем число записанных байтов даже после EPIPE.
 	signal.Ignore(syscall.SIGPIPE)
 	n, err := fmt.Printf("%s%s", headers, body)
