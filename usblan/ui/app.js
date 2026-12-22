@@ -73,25 +73,74 @@ function notice(message,error = false) {
     $('#notice').classList.toggle('error',error);
     if (message) $('main').scrollTop = 0;
 }
+function supportContext(){
+    const browser=navigator.userAgent.match(/(?:Edg|Firefox|Chrome|Version)\/\d+/g)?.at(-1) || 'unknown';
+    const host=location.hostname;
+    const access=/\.quickconnect\.to$/i.test(host)?'QuickConnect':/^[\d.]+$/.test(host) || host.startsWith('[')?'IP':'hostname';
+    return 'USB LAN @VERSION@ · '+new Date().toISOString()+'\n'+browser+' · '+location.protocol.slice(0,-1)+' · '+access;
+}
+async function collectReport(original){
+    const sections=[original || supportContext()];
+    const device={Name:embeddedPort || state?.Device.Name || '',Index:state?.Device.Index};
+    for(const operation of ['status','diagnostics']){
+        const request=new AbortController();
+        const timeout=setTimeout(()=>request.abort(),operation==='status'?20000:8000);
+        try{
+            const response=await adapterRequest(operation,device,{},request.signal,false,true);
+            sections.push(requestDetails(response.failure || response.details));
+        }finally{
+            clearTimeout(timeout);
+        }
+    }
+    return sections.join('\n\n');
+}
 function showReport(parent,report){
     const previous=parent.querySelector('.request-report');
+    if(previous?.dataset.pinned==='true')return;
     if(report==null){
         previous?.remove();
         return;
     }
-    if(previous?.querySelector('pre').textContent===report)return;
-    previous?.remove();
+    if(previous)return;
     const panel=node('div',null,parent,'request-report');
     const text=node('pre',report,panel);
-    const copy=action(panel,t('Copy error details'),async()=>{
+    text.hidden=report==='';
+    const buttons=node('div',null,panel,'actions');
+    const collect=action(buttons,t('Collect diagnostics'),async()=>{
+        panel.dataset.pinned='true';
+        collect.disabled=true;
+        collect.textContent=t('Collecting diagnostics…');
         try{
-            await navigator.clipboard.writeText(report);
+            text.textContent=await collectReport(report);
+            text.hidden=copy.hidden=save.hidden=false;
+            copy.textContent=t('Copy report');
+        }catch{
+            text.hidden=false;
+            text.textContent=(report || supportContext())+'\n'+t('Could not complete the report.');
+            copy.hidden=save.hidden=false;
+        }finally{
+            collect.disabled=false;
+            collect.textContent=t('Collect diagnostics');
+        }
+    });
+    const copy=action(buttons,t('Copy error details'),async()=>{
+        try{
+            await navigator.clipboard.writeText(text.textContent);
             copy.textContent=t('Copied');
         }catch{
             window.getSelection().selectAllChildren(text);
             copy.textContent=t('Use the Copy command to copy the selected text.');
         }
     });
+    const save=action(buttons,t('Save report'),()=>{
+        const file=URL.createObjectURL(new Blob([text.textContent],{type:'text/plain;charset=utf-8'}));
+        const link=document.createElement('a');
+        link.download='usb-lan-@VERSION@.txt';
+        link.href=file;
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(file),1000);
+    });
+    copy.hidden=save.hidden=text.hidden;
 }
 function updateButtons() {
     const count = state ? Object.keys(changes()).length : 0;
@@ -774,6 +823,11 @@ function monitoring(){
     refresh();
 }
 function diagnostics(){
+    heading(t('Request diagnostics'));
+    hint(t('Read the current status and recent request history. Reports exclude addresses, cookies and response contents.'));
+    showReport(content,'');
+    if(state==null)return;
+    heading(t('Adapter information'));
     row(t('Driver'),'r8152 '+state.Driver);
     row('USB',state.Device.USBID+' · '+state.USBRate+t(' Mbps · ')+({active:t('Active'),suspended:t('Suspended'),suspending:t('Suspending'),resuming:t('Resuming')}[state.Power] || state.Power));
     row(t('Bus'),state.Bus);
@@ -804,7 +858,28 @@ function render(){
     pages[active]();
     updateButtons();
 }
-function requestError({action,reason,code,contentType,httpStatus,redirected,bytes}){
+function requestDetails(details){
+    const {action,reason,code,contentType,httpStatus,redirected,bytes,readError,elapsed,headersAt,firstByte,chunks,
+        jsonBytes,contentLength,encoding,trace,recent}=details;
+    const lines=['POST api.cgi · '+action+' · '+reason+' · '+elapsed+' ms'];
+    if(httpStatus!=null){
+        lines.push('HTTP '+httpStatus+' · Content-Type: '+contentType+' · Redirected: '+(redirected?'yes':'no'),
+            'Content-Length: '+(contentLength??'missing')+' · Content-Encoding: '+encoding,
+            'CGI JSON bytes: '+(jsonBytes??'missing')+' · Decoded: '+bytes+' bytes in '+chunks+' chunks',
+            'Headers: '+headersAt+' ms · First chunk: '+(firstByte==null?'none':firstByte+' ms'));
+    }
+    if(readError)lines.push('Read error: '+readError);
+    if(details.partial)lines.push('Received before read error: '+details.partial);
+    if(code!=null)lines.push('Error code: '+code);
+    if(trace || recent){
+        lines.push('NAS: Unix ms,action,stage,auth ms,connect ms,service ms,handler ms,IPC bytes,ready ms,JSON bytes[,written bytes,total ms] (-1 = n/a)');
+        if(trace)lines.push(trace);
+        if(recent)lines.push('Recent NAS requests:',recent);
+    }else if(httpStatus!=null)lines.push('CGI trace: missing');
+    return lines.join('\n');
+}
+function requestError(details,serviceError){
+    const {reason,httpStatus}=details;
     const explanations={
         network:'Network error. Check your connection to DSM.',
         unreadable:'The browser could not finish reading the DSM response.',
@@ -816,18 +891,12 @@ function requestError({action,reason,code,contentType,httpStatus,redirected,byte
         'unexpected-json':'The JSON response does not match the USB LAN request.',
         'http-json':'The server rejected the USB LAN request.'
     };
-    const error=Error((httpStatus>=400?t('DSM returned HTTP ')+httpStatus+'. ':'')+t(explanations[reason]));
-    const lines=['USB LAN @VERSION@ · POST api.cgi · '+action,'Response: '+reason];
-    if(httpStatus!=null){
-        lines.push('HTTP '+httpStatus+' · Content-Type: '+contentType,
-            'Body: '+(bytes==null?'unreadable':bytes+' bytes')+' · Redirected: '+(redirected?'yes':'no'));
-    }
-    if(code!=null)lines.push('Error code: '+code);
-    error.report=lines.join('\n');
+    const error=Error(serviceError?serviceMessage(serviceError):(httpStatus>=400?t('DSM returned HTTP ')+httpStatus+'. ':'')+t(explanations[reason]));
+    error.report=supportContext()+'\n'+requestDetails(details);
     return error;
 }
 function adapterState({failure,result}){
-    if(failure)throw requestError(failure);
+    if(failure)throw requestError(failure,result?.Error);
     if(result.Error)throw Error(serviceMessage(result.Error));
     return result.State;
 }
@@ -879,7 +948,7 @@ async function load(action='status',keep=false,selected=''){
 const pages=[connection,power,performanceSettings,statistics,monitoring,diagnostics];
 tabs.forEach((label,i)=>{
     const tab=node('button',label,$('nav'));
-    tab.onclick=()=>{if(state || pages[i]===monitoring){active=i;render();}};
+    tab.onclick=()=>{if(state || pages[i]===monitoring || pages[i]===diagnostics){active=i;render();}};
 });
 $('#reload').onclick=()=>load('status',Boolean(state));
 $('#cancel').onclick=()=>{

@@ -161,7 +161,9 @@ The **Statistics** tab shows traffic rates and, when the driver reports a sensor
 
 The screenshots show real traffic measurements with example IP and MAC addresses.
 
-If USB LAN cannot read a DSM response, select **Copy error details** under the message. The report includes the package version, operation and available HTTP details. It omits the response body, server address, cookies and adapter settings. If the browser blocks clipboard access, copy the selected text manually.
+If a request fails, select **Collect diagnostics** under the error, then **Copy report** or **Save report** (.txt). You can also collect a report on the **Diagnostics** tab even if the adapter did not load. The app reads the current status and recent request history without reapplying settings.
+
+The report includes the package version, HTTP details, timings and byte counts from the service, CGI and browser. It excludes addresses, cookies, settings and response contents. DSM administrators can retrieve up to eight recent requests from the in-memory log at `/run/r8152-control/requests.log`. Successful background polls are skipped. Restarting the service clears the log.
 
 ### Monitoring and event history
 

@@ -29,8 +29,10 @@ type request struct {
 	Index   string
 }
 type reply struct {
-	State *status
-	Error string
+	State     *status
+	Error     string
+	HandlerMS *int64 `json:",omitempty"`
+	Recent    string `json:",omitempty"`
 }
 type controller struct {
 	device                device
@@ -342,12 +344,16 @@ func (m *manager) serve(conn net.Conn) {
 	if err := json.NewDecoder(io.LimitReader(conn, 8192)).Decode(&r); err != nil {
 		return
 	}
+	started := time.Now()
 	s, err := m.handle(r)
-	response := reply{State: s}
+	elapsed := time.Since(started).Milliseconds()
+	response := reply{State: s, HandlerMS: &elapsed}
 	if err != nil {
 		response.Error = "Error — " + err.Error()
 	}
-	_ = json.NewEncoder(conn).Encode(response)
+	if err := json.NewEncoder(conn).Encode(response); err != nil {
+		log.Printf("Could not send service reply after %d ms: %s", elapsed, traceFailure(err))
+	}
 }
 
 func daemon() error {
@@ -367,6 +373,9 @@ func daemon() error {
 	defer func() { _ = l.Close() }()
 	if err = os.Chmod(socket, 0660); err != nil {
 		return err
+	}
+	if err := prepareRequestLog(); err != nil {
+		log.Print("USB LAN request log unavailable")
 	}
 	go m.traffic.collect(ctx)
 	monitorDone := make(chan struct{})
@@ -419,32 +428,74 @@ func authenticate() error {
 	return errors.New("DSM administrator privileges are required.")
 }
 
-func gateway() reply {
-	if os.Getenv("REQUEST_METHOD") != "POST" || os.Getenv("HTTP_X_USB_LAN") != "1" || os.Getenv("CONTENT_TYPE") != "application/json" || authenticate() != nil {
+func gateway(trace *requestTrace) reply {
+	if err := dropCGIPrivileges(); err != nil {
+		return reply{Error: "DSM administrator privileges are required."}
+	}
+	trace.stage = "request"
+	if os.Getenv("REQUEST_METHOD") != "POST" || os.Getenv("HTTP_X_USB_LAN") != "1" || os.Getenv("CONTENT_TYPE") != "application/json" {
 		return reply{Error: "Sign in to DSM as an administrator and refresh the page."}
 	}
+	trace.stage = "auth"
+	if authenticate() != nil {
+		return reply{Error: "Sign in to DSM as an administrator and refresh the page."}
+	}
+	trace.auth = time.Since(trace.started).Milliseconds()
+	trace.stage = "decode"
 	var r request
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&r); err != nil {
 		return reply{Error: "Check the settings format."}
 	}
+	switch r.Action {
+	case "diagnostics":
+		trace.action, trace.stage = "diagnostics", "ok"
+		return reply{Recent: recentRequests("")}
+	case "status", "stats", "monitor", "apply", "confirm", "rollback", "forget":
+		trace.action = r.Action
+	default:
+		return reply{Error: "Unknown operation."}
+	}
 	// The package user can read counters without blocking the service command queue.
 	if r.Action == "stats" && !r.History {
+		trace.stage = "adapter"
 		d, err := r.device(ports())
 		if err != nil {
 			return reply{Error: err.Error()}
 		}
 		s := d.statistics()
+		trace.stage = "ok"
 		return reply{State: &s}
 	}
+	started := time.Now()
 	conn, err := net.DialTimeout("unix", socket, 3*time.Second)
+	trace.connect = time.Since(started).Milliseconds()
 	if err != nil {
+		trace.stage = "connect-" + traceFailure(err)
 		return reply{Error: "USB LAN is unavailable. Check the r8152 package status."}
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(50 * time.Second))
 	var response reply
-	if json.NewEncoder(conn).Encode(r) != nil || json.NewDecoder(conn).Decode(&response) != nil {
+	started = time.Now()
+	if err := json.NewEncoder(conn).Encode(r); err != nil {
+		trace.stage = "send-" + traceFailure(err)
 		return reply{Error: "The USB LAN service did not respond."}
+	}
+	decoder := json.NewDecoder(conn)
+	err = decoder.Decode(&response)
+	trace.service = time.Since(started).Milliseconds()
+	if err != nil {
+		trace.stage = "receive-" + traceFailure(err)
+		return reply{Error: "The USB LAN service did not respond."}
+	}
+	trace.ipcBytes = decoder.InputOffset()
+	if response.HandlerMS != nil {
+		trace.handler = *response.HandlerMS
+		response.HandlerMS = nil
+	}
+	trace.stage = "ok"
+	if response.Error != "" {
+		trace.stage = "service-error"
 	}
 	return response
 }
@@ -473,12 +524,7 @@ func dropCGIPrivileges() error {
 
 func main() {
 	if os.Getenv("REQUEST_METHOD") != "" {
-		fmt.Print("Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n")
-		if err := dropCGIPrivileges(); err != nil {
-			_ = json.NewEncoder(os.Stdout).Encode(reply{Error: "DSM administrator privileges are required."})
-			return
-		}
-		_ = json.NewEncoder(os.Stdout).Encode(gateway())
+		writeCGIReply()
 		return
 	}
 	if os.Geteuid() != 0 || len(os.Args) < 2 {

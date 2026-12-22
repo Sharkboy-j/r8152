@@ -40,7 +40,7 @@
 #usb-lan-root #notice:empty{display:none}
 #usb-lan-root #notice{color:#1167a9}
 #usb-lan-root #notice.error,#usb-lan-root .warn{color:#ad4809}
-#usb-lan-root .request-report pre{color:#3e4a5a;margin:8px 0 0;border-radius:4px;user-select:all}
+#usb-lan-root .request-report pre{color:#3e4a5a;margin:8px 0 0;border-radius:4px;user-select:all;max-height:240px;overflow:auto}
 #usb-lan-root .request-report button{white-space:normal;text-align:left}
 #usb-lan-root :focus-visible{outline:2px solid #1686ea;outline-offset:2px}
 #usb-lan-root .traffic{margin:2px 0 15px;font-variant-numeric:tabular-nums}

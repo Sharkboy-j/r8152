@@ -4,29 +4,71 @@ const statsInterval=500;
 
 function validReply(action,result){
     if(typeof result?.Error==='string' && result.Error)return true;
+    if(action==='diagnostics')return result?.State===null && result.Error==='';
     const snapshot=result?.State;
     if(action==='monitor')return snapshot?.Monitor!=null;
     if(snapshot?.Stats==null || snapshot.Details==null)return false;
     return action==='stats' || (snapshot.Device?.Name && Array.isArray(snapshot.Devices) && snapshot.Current!=null);
 }
 
-async function adapterRequest(action,device,changes={},signal,history=false){
-    let response, body;
+function traceLine(line,stored=false){
+    if(line==null || line.length>220)return null;
+    const [stamp,operation,stage,...times]=line.split(',');
+    if(/^\d{1,15}$/.test(stamp)===false || times.length!==(stored?9:7) ||
+        times.some(n=>/^(?:-1|\d{1,12})$/.test(n)===false))return null;
+    if(['unknown','status','monitor','stats','apply','rollback','confirm','forget','diagnostics'].includes(operation)===false)return null;
+    if(/^(?:ok|privileges|request|auth|decode|adapter|service-error|encode|(?:connect|send|receive)-(?:timeout|denied|missing|refused|closed|failed))$/.test(stage)===false)return null;
+    return line;
+}
+
+async function adapterRequest(action,device,changes={},signal,history=false,collect=false){
+    const started=performance.now();
+    const elapsed=()=>Math.round(performance.now()-started);
+    let response, text, decoded='', bytes=0, chunks=0, readError, headersAt, firstByte, partial;
     try{
         response=await fetch('api.cgi',{method:'POST',signal,headers:{'Content-Type':'application/json','X-USB-LAN':'1'},
             body:JSON.stringify({Action:action,Changes:changes,Port:device.Name,Index:device.Index,History:history})});
-        body=await response.arrayBuffer();
-    }catch{
-        if(response==null)return {failure:{action,reason:'network'}};
+        headersAt=elapsed();
+        const reader=response.body?.getReader();
+        const decoder=new TextDecoder();
+        if(reader){
+            for(;;){
+                const chunk=await reader.read();
+                if(chunk.done)break;
+                if(chunks===0)firstByte=elapsed();
+                chunks++;
+                bytes+=chunk.value.byteLength;
+                decoded+=decoder.decode(chunk.value,{stream:true});
+            }
+            text=(decoded+decoder.decode()).trim();
+        }else{
+            const body=await response.arrayBuffer();
+            bytes=body.byteLength;
+            text=decoder.decode(body).trim();
+        }
+    }catch(error){
+        readError=['TypeError','RangeError','AbortError','NetworkError','TimeoutError'].includes(error?.name)?error.name:'other';
+        if(response==null)return {failure:{action,reason:'network',readError,elapsed:elapsed()}};
+        if(bytes>0){
+            try{
+                partial=validReply(action,JSON.parse(decoded))?'complete reply':'other JSON';
+            }catch{
+                partial=['{','['].includes(decoded.trimStart()[0])?'incomplete or invalid JSON':'other';
+            }
+        }
     }
-    let reason='unreadable', code;
-    if(body!=null){
-        const text=new TextDecoder().decode(body).trim();
+    let reason='unreadable', code, result;
+    if(text!=null){
         try{
-            const result=JSON.parse(text);
-            if(response.ok && validReply(action,result))return {result};
-            reason=response.ok?'unexpected-json':'http-json';
-            if(Number.isSafeInteger(result?.error?.code))code=result.error.code;
+            const parsed=JSON.parse(text);
+            if(response.ok && validReply(action,parsed)){
+                if(collect===false && (parsed.Error==null || parsed.Error===''))return {result:parsed};
+                result=parsed;
+                reason=parsed.Error?'service-error':'ok';
+            }else{
+                reason=response.ok?'unexpected-json':'http-json';
+                if(Number.isSafeInteger(parsed?.error?.code))code=parsed.error.code;
+            }
         }catch{
             if(text==='')reason='empty';
             else if(/^<(?:!doctype\s+html|html|head|body|title|form)\b/i.test(text))reason='html';
@@ -38,7 +80,21 @@ async function adapterRequest(action,device,changes={},signal,history=false){
     const mime=response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
     const knownTypes=['application/json','application/problem+json','text/html','text/plain','text/xml','application/xml','application/octet-stream'];
     const contentType=knownTypes.includes(mime)?mime:mime?'other':'missing';
-    return {failure:{action,reason,code,contentType,httpStatus:response.status,redirected:response.redirected,bytes:body?.byteLength}};
+    const length=name=>{
+        const header=response.headers.get(name);
+        return /^\d{1,12}$/.test(header)?Number(header):null;
+    };
+    const encoding=response.headers.get('Content-Encoding')?.toLowerCase();
+    const details={action,reason,code,contentType,httpStatus:response.status,redirected:response.redirected,bytes,
+        readError,partial,chunks,firstByte,headersAt,elapsed:elapsed(),trace:traceLine(response.headers.get('X-USB-LAN-Trace')),
+        jsonBytes:length('X-USB-LAN-JSON-Bytes'),contentLength:length('Content-Length'),
+        encoding:['gzip','br','deflate','zstd','identity'].includes(encoding)?encoding:encoding?'other':'missing'};
+    if(action==='diagnostics'){
+        const recent=response.headers.get('X-USB-LAN-Recent') || (typeof result?.Recent==='string'?result.Recent:null);
+        details.recent=['empty','busy','unavailable'].includes(recent)?recent:
+            recent?.split(';',8).filter(line=>traceLine(line,true)).join('\n') || 'missing';
+    }
+    return reason==='ok'?{result,details}:{result,failure:details};
 }
 
 function pollStatistics(device,receive){
